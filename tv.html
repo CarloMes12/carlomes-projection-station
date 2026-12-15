@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Carlo.Mes | Schermo TV</title>
+<style>
+  html,body { margin:0; width:100%; height:100%; overflow:hidden; background:#000; }
+  .scene { position:absolute; inset:0; opacity:0; background:#000; transition:opacity 2.5s ease; }
+  .scene.visible { opacity:1; }
+  .scene img,.scene video { display:block; width:100%; height:100%; object-fit:contain; }
+  @media(prefers-reduced-motion:reduce) { .scene { transition:none; } }
+</style>
+</head>
+<body>
+<script>
+'use strict';
+const channel = new BroadcastChannel('carlomes-tv-v2');
+let desired = {type:'black'}, fallback = {type:'black'};
+let active, requestedKey, revision = 0, lastContact = 0;
+
+function source() {
+  try {
+    return window.opener?.carlomesGetTVStream?.() || null;
+  } catch {
+    return null;
+  }
+}
+function refresh() {
+  const stream = desired.type === 'karaoke' ? source() : null;
+  const content = desired.type === 'karaoke' && !stream ? fallback : desired;
+  const key = content.type === 'karaoke' ? 'karaoke:'+content.revision : content.url || 'black';
+  if (requestedKey === key) return;
+  requestedKey = key;
+  const token = ++revision;
+  const scene = document.createElement('div');
+  scene.className = 'scene';
+
+  function reveal() {
+    if (token !== revision) return;
+    const outgoing = active;
+    active = scene;
+    scene.style.zIndex = '1';
+    if (outgoing) outgoing.style.zIndex = '0';
+    document.body.append(scene);
+    scene.getBoundingClientRect();
+    scene.classList.add('visible');
+    if (outgoing) setTimeout(() => {
+      const video = outgoing.querySelector('video');
+      if (video) video.srcObject = null;
+      outgoing.remove();
+    }, 2550);
+  }
+  if (content.type === 'image') {
+    const image = new Image();
+    image.alt = '';
+    image.onload = reveal;
+    image.onerror = () => {if (token === revision) {image.remove(); reveal()}};
+    scene.append(image);
+    image.src = content.url;
+  } else if (content.type === 'karaoke') {
+    const video = document.createElement('video');
+    video.autoplay = video.muted = video.playsInline = true;
+    video.srcObject = stream;
+    scene.append(video);
+    reveal();
+    if (token === revision) video.play().catch(() => {});
+  } else {
+    reveal();
+  }
+}
+channel.onmessage = ({data}) => {
+  if (data?.type === 'ping') {
+    if (!lastContact) channel.postMessage({type:'hello'});
+    lastContact = Date.now();
+    channel.postMessage({type:'pong'});
+  } else if (data?.type === 'state' && data.content) {
+    lastContact = Date.now();
+    desired = data.content;
+    fallback = data.fallback || {type:'black'};
+    refresh();
+  }
+};
+channel.postMessage({type:'hello'});
+setInterval(() => {
+  if (Date.now() - lastContact > 4000) channel.postMessage({type:'hello'});
+  refresh();
+}, 1000);
+</script>
+</body>
+</html>
