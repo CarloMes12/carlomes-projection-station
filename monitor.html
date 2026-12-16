@@ -6,14 +6,14 @@
 <title>Carlo.Mes | Schermo monitor</title>
 <style>
   html,body { margin:0; width:100%; height:100%; overflow:hidden; background:#000; cursor:none; }
-  .scene { position:absolute; inset:0; margin:0; width:100%; height:100%; opacity:0; background:#000; transition:opacity 2s ease-in-out; }
+  .scene { position:absolute; inset:0; margin:0; width:100%; height:100%; opacity:0; background:#000; }
   .scene video{clip-path:inset(var(--karaoke-mask,0%) 0)}
-  .scene.visible { opacity:1; }
+  #stage { position:fixed; inset:0; overflow:hidden; background:#000; isolation:isolate; }
   .scene img,.scene video { display:block; width:100%; height:100%; object-fit:fill; }
-  @media(prefers-reduced-motion:reduce) { .scene { transition:none; } }
 </style>
 </head>
 <body>
+<main id="stage"></main>
 <script>
 'use strict';
 const channel = new BroadcastChannel('carlomes-monitor-v38');
@@ -21,65 +21,107 @@ const id=crypto.randomUUID(),TIMEOUT=6000;
 let desired = {type:'black'}, fallback = {type:'black'};
 let karaokeMaskPx=0;
 function applyMask(video){video.style.setProperty("--karaoke-mask",karaokeMaskPx/1080*100+"%");}
-let active, requestedKey, revision = 0, lastContact = 0;
+const stage=document.getElementById("stage"),FADE=2000;
+let pending=null, requestedKey, revision=0, lastContact=0, fadeFrame=0, fadeSerial=0;
+const ease=p=>p*p*(3-2*p);
 
+// The current scene stays fully present under the incoming scene until its
+// final opaque frame has been rendered. No CSS transition cleanup timers.
+function dispose(scene){
+  if(!scene)return;
+  const video=scene.querySelector('video');
+  if(video){video.pause();video.srcObject=null}
+  scene.remove();
+}
+function cancelPending(){
+  if(!pending)return;
+  const scene=pending;pending=null;dispose(scene);
+}
 function hardBlack(){
-  revision++;desired={type:'black'};fallback={type:'black'};requestedKey='black';
-  document.querySelectorAll('.scene').forEach(scene=>{const video=scene.querySelector('video');if(video){video.pause();video.srcObject=null}scene.remove()});
-  active=null;
+  revision++;fadeSerial++;cancelAnimationFrame(fadeFrame);fadeFrame=0;
+  cancelPending();desired={type:'black'};fallback={type:'black'};requestedKey='black';
+  Array.from(stage.children).forEach(dispose);
 }
-function source() {
-  try {
-    return window.opener?.carlomesGetMonitorStream?.() || null;
-  } catch {
-    return null;
-  }
+function source(){
+  try{return window.opener?.carlomesGetMonitorStream?.()||null}catch{return null}
 }
-function refresh() {
-  const stream = desired.type === 'karaoke' ? source() : null;
-  const content = desired.type === 'karaoke' && !stream ? fallback : desired;
-  const key = content.type === 'karaoke' ? 'karaoke:'+content.revision : content.url || 'black';
-  if (requestedKey === key) return;
-  requestedKey = key;
-  const token = ++revision;
-  const scene = document.createElement('div');
-  scene.className = 'scene';
+function refresh(){
+  const stream=desired.type==='karaoke'?source():null;
+  const content=desired.type==='karaoke'&&!stream?fallback:desired;
+  const key=content.type==='karaoke'?'karaoke:'+content.revision:content.url||'black';
+  if(requestedKey===key)return;
+  requestedKey=key;
+  const token=++revision;
+  cancelPending();
+  const scene=document.createElement('div');
+  scene.className='scene';scene.style.opacity='0';
+  pending=scene;
 
-  function reveal() {
-    if (token !== revision) return;
-    const outgoing = active;
-    active = scene;
-    scene.style.zIndex = '1';
-    if (outgoing) outgoing.style.zIndex = '0';
-    document.body.append(scene);
-    scene.getBoundingClientRect();
-    scene.classList.add('visible');
-    if (outgoing) setTimeout(() => {
-      const video = outgoing.querySelector('video');
-      if (video) video.srcObject = null;
-      outgoing.remove();
-    }, 2050);
+  function reveal(){
+    if(token!==revision||pending!==scene)return;
+    pending=null;
+    cancelAnimationFrame(fadeFrame);
+    const serial=++fadeSerial;
+    // Appending establishes paint order; never reposition the outgoing layer.
+    const outgoing=Array.from(stage.children).filter(layer=>layer!==scene);
+    if(scene.parentNode!==stage)stage.append(scene);
+    let start=null;
+    const duration=window.matchMedia?.('(prefers-reduced-motion: reduce)').matches?0:FADE;
+    function cleanup(){
+      if(serial!==fadeSerial)return;
+      outgoing.forEach(dispose);
+      fadeFrame=0;
+    }
+    function fade(now){
+      if(serial!==fadeSerial)return;
+      if(start===null)start=now;
+      const progress=duration?Math.min(1,(now-start)/duration):1;
+      scene.style.opacity=String(ease(progress));
+      if(progress<1){fadeFrame=requestAnimationFrame(fade);return}
+      scene.style.opacity='1';
+      // Commit the fully opaque scene to the compositor before removing
+      // any underlying layers (especially important for Safari/iPad video).
+      fadeFrame=requestAnimationFrame(()=>{
+        if(serial!==fadeSerial)return;
+        fadeFrame=requestAnimationFrame(cleanup);
+      });
+    }
+    fadeFrame=requestAnimationFrame(fade);
   }
-  if (content.type === 'image') {
-    const image = new Image();
-    image.alt = '';
-    image.onload = reveal;
-    image.onerror = () => {if (token === revision) {image.remove(); reveal()}};
-    scene.append(image);
-    image.src = content.url;
-  } else if (content.type === 'karaoke') {
-    const video = document.createElement('video');
-    video.autoplay = video.muted = video.playsInline = true;
-    video.srcObject = stream;
-    video.addEventListener("loadedmetadata",()=>applyMask(video));
-    video.addEventListener("resize",()=>applyMask(video));
-    applyMask(video);
-    scene.append(video);
-    reveal();
-    if (token === revision) video.play().catch(() => {});
-  } else {
-    reveal();
-  }
+
+  if(content.type==='image'){
+    const image=new Image();image.alt='';
+    image.onload=()=>{
+      if(token!==revision||pending!==scene)return;
+      if(typeof image.decode==='function')image.decode().then(reveal,reveal);
+      else reveal();
+    };
+    image.onerror=()=>{if(token===revision&&pending===scene){image.remove();reveal()}};
+    scene.append(image);image.src=content.url;
+  }else if(content.type==='karaoke'){
+    const video=document.createElement('video');
+    video.autoplay=video.muted=video.playsInline=true;
+    video.addEventListener('loadedmetadata',()=>applyMask(video));
+    video.addEventListener('resize',()=>applyMask(video));
+    let frameRequested=false;
+    function ready(){
+      if(token!==revision||pending!==scene||video.readyState<2||frameRequested)return;
+      frameRequested=true;
+      if(typeof video.requestVideoFrameCallback==='function'){
+        video.requestVideoFrameCallback(()=>reveal());
+        // Hidden media may not deliver a frame callback in every browser.
+        // Fall back only after a frame is available, not during loading.
+        setTimeout(()=>{if(video.readyState>=2)reveal()},180);
+      }else reveal();
+    }
+    video.addEventListener('loadeddata',ready);
+    video.addEventListener('canplay',ready);
+    video.addEventListener('playing',ready);
+    scene.append(video);stage.append(scene);
+    video.srcObject=stream;applyMask(video);
+    video.play().then(ready).catch(()=>ready());
+    ready();
+  }else reveal();
 }
 channel.onmessage=({data})=>{
   if(data?.type==='ping'){
