@@ -7,7 +7,9 @@
 <style>
   html,body { margin:0; width:100%; height:100%; overflow:hidden; background:#000; cursor:none; }
   .scene { position:absolute; inset:0; margin:0; width:100%; height:100%; opacity:0; background:#000; }
-  .scene video{clip-path:inset(var(--karaoke-mask,0%) 0)}
+  /* Fasce fisse di 60 px per lato su riferimento 1080p. */
+  .scene.karaoke{background:#111111}
+  .scene.karaoke video{clip-path:inset(5.5555555556% 0);background:#111111}
   #stage { position:fixed; inset:0; overflow:hidden; background:#000; isolation:isolate; }
   .scene img,.scene video { display:block; width:100%; height:100%; object-fit:fill; }
 </style>
@@ -19,8 +21,6 @@
 const channel = new BroadcastChannel('carlomes-monitor-v38');
 const id=crypto.randomUUID(),TIMEOUT=6000;
 let desired = {type:'black'}, fallback = {type:'black'};
-let karaokeMaskPx=0;
-function applyMask(video){video.style.setProperty("--karaoke-mask",karaokeMaskPx/1080*100+"%");}
 const stage=document.getElementById("stage"),FADE=2000;
 let pending=null, requestedKey, revision=0, lastContact=0, fadeFrame=0, fadeSerial=0;
 const ease=p=>p*p*(3-2*p);
@@ -101,8 +101,7 @@ function refresh(){
   }else if(content.type==='karaoke'){
     const video=document.createElement('video');
     video.autoplay=video.muted=video.playsInline=true;
-    video.addEventListener('loadedmetadata',()=>applyMask(video));
-    video.addEventListener('resize',()=>applyMask(video));
+    scene.classList.add('karaoke');
     let frameRequested=false;
     function ready(){
       if(token!==revision||pending!==scene||video.readyState<2||frameRequested)return;
@@ -118,7 +117,7 @@ function refresh(){
     video.addEventListener('canplay',ready);
     video.addEventListener('playing',ready);
     scene.append(video);stage.append(scene);
-    video.srcObject=stream;applyMask(video);
+    video.srcObject=stream;
     video.play().then(ready).catch(()=>ready());
     ready();
   }else reveal();
@@ -130,10 +129,9 @@ channel.onmessage=({data})=>{
     lastContact=Date.now();channel.postMessage({type:'pong',id});
   }else if(data?.type==='state'&&data.content){
     lastContact=Date.now();
-    if(typeof data.karaokeMaskPx==='number'&&Number.isFinite(data.karaokeMaskPx))karaokeMaskPx=Math.max(0,Math.min(270,Math.round(data.karaokeMaskPx)));
     if(data.reset){hardBlack();return}
     desired=data.content;fallback={type:'black'};
-    document.querySelectorAll('.scene video').forEach(applyMask);refresh();
+    refresh();
   }
 };
 channel.postMessage({type:'hello',id});
