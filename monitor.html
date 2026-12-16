@@ -5,8 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Carlo.Mes | Schermo monitor</title>
 <style>
-  html,body { margin:0; width:100%; height:100%; overflow:hidden; background:#000; }
+  html,body { margin:0; width:100%; height:100%; overflow:hidden; background:#000; cursor:none; }
   .scene { position:absolute; inset:0; margin:auto; width:min(100vw,177.7777778vh); height:min(100vh,56.25vw); opacity:0; background:#000; transition:opacity 2.5s ease; }
+  .scene video{clip-path:inset(var(--karaoke-mask,0%) 0)}
   .scene.visible { opacity:1; }
   .scene img,.scene video { display:block; width:100%; height:100%; object-fit:contain; }
   @media(prefers-reduced-motion:reduce) { .scene { transition:none; } }
@@ -17,6 +18,8 @@
 'use strict';
 const channel = new BroadcastChannel('carlomes-monitor-v2');
 let desired = {type:'black'}, fallback = {type:'black'};
+let karaokeMaskPx=0;
+function applyMask(video){const ratio=video.videoHeight>0?video.videoWidth/video.videoHeight:16/9;const h=Math.min(1,(16/9)/ratio);video.style.setProperty("--karaoke-mask",((1-h)/2+h*karaokeMaskPx/1080)*100+"%");}
 let active, requestedKey, revision = 0, lastContact = 0;
 
 function source() {
@@ -62,6 +65,9 @@ function refresh() {
     const video = document.createElement('video');
     video.autoplay = video.muted = video.playsInline = true;
     video.srcObject = stream;
+    video.addEventListener("loadedmetadata",()=>applyMask(video));
+    video.addEventListener("resize",()=>applyMask(video));
+    applyMask(video);
     scene.append(video);
     reveal();
     if (token === revision) video.play().catch(() => {});
@@ -77,6 +83,8 @@ channel.onmessage = ({data}) => {
   } else if (data?.type === 'state' && data.content) {
     lastContact = Date.now();
     desired = data.content;
+    if(typeof data.karaokeMaskPx==="number"&&Number.isFinite(data.karaokeMaskPx))karaokeMaskPx=Math.max(0,Math.min(270,Math.round(data.karaokeMaskPx)));
+    document.querySelectorAll(".scene video").forEach(applyMask);
     fallback = data.fallback || {type:'black'};
     refresh();
   }
