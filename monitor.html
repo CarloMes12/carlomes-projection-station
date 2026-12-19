@@ -20,7 +20,7 @@
 'use strict';
 const channel = new BroadcastChannel('carlomes-monitor-v38');
 const id=crypto.randomUUID(),TIMEOUT=6000;
-let desired = {type:'black'}, fallback = {type:'black'};
+let desired = {type:'black'};try{const saved=JSON.parse(localStorage.getItem('carlomes-monitor-last-output'));if(saved&&['image','karaoke','black'].includes(saved.type))desired=saved}catch{}
 const stage=document.getElementById("stage"),FADE=2000;
 let pending=null, requestedKey, revision=0, lastContact=0, fadeFrame=0, fadeSerial=0;
 const ease=p=>p*p*(3-2*p);
@@ -37,17 +37,13 @@ function cancelPending(){
   if(!pending)return;
   const scene=pending;pending=null;dispose(scene);
 }
-function hardBlack(){
-  revision++;fadeSerial++;cancelAnimationFrame(fadeFrame);fadeFrame=0;
-  cancelPending();desired={type:'black'};fallback={type:'black'};requestedKey='black';
-  Array.from(stage.children).forEach(dispose);
-}
 function source(){
   try{return window.opener?.carlomesGetMonitorStream?.()||null}catch{return null}
 }
 function refresh(){
   const stream=desired.type==='karaoke'?source():null;
-  const content=desired.type==='karaoke'&&!stream?fallback:desired;
+  if(desired.type==='karaoke'&&!stream)return;
+  const content=desired;
   const key=content.type==='karaoke'?'karaoke:'+content.revision:content.url||'black';
   if(requestedKey===key)return;
   requestedKey=key;
@@ -96,7 +92,7 @@ function refresh(){
       if(typeof image.decode==='function')image.decode().then(reveal,reveal);
       else reveal();
     };
-    image.onerror=()=>{if(token===revision&&pending===scene){image.remove();reveal()}};
+    image.onerror=()=>{if(token===revision&&pending===scene){cancelPending();requestedKey=undefined}};
     scene.append(image);image.src=content.url;
   }else if(content.type==='karaoke'){
     const video=document.createElement('video');
@@ -124,23 +120,23 @@ function refresh(){
 }
 channel.onmessage=({data})=>{
   if(data?.type==='ping'){
-    if(lastContact&&Date.now()-lastContact>=TIMEOUT)hardBlack();
+
     if(!lastContact)channel.postMessage({type:'hello',id});
     lastContact=Date.now();channel.postMessage({type:'pong',id});
   }else if(data?.type==='state'&&data.content){
     lastContact=Date.now();
-    if(data.reset){hardBlack();return}
-    desired=data.content;fallback={type:'black'};
+    if(data.reset)return;
+    desired=data.content;
     refresh();
   }
 };
-channel.postMessage({type:'hello',id});
+refresh();channel.postMessage({type:'hello',id});
 setInterval(()=>{
-  if(lastContact&&Date.now()-lastContact>=TIMEOUT){lastContact=0;hardBlack()}
+  if(lastContact&&Date.now()-lastContact>=TIMEOUT)lastContact=0;
   refresh();
 },1000);
-window.addEventListener('pagehide',()=>{channel.postMessage({type:'bye',id});hardBlack()});
-window.addEventListener('pageshow',e=>{if(e.persisted){lastContact=0;hardBlack();channel.postMessage({type:'hello',id})}});
+window.addEventListener('pagehide',()=>{channel.postMessage({type:'bye',id})});
+window.addEventListener('pageshow',e=>{if(e.persisted){lastContact=0;channel.postMessage({type:'hello',id})}});
 </script>
 </body>
 </html>
